@@ -1,6 +1,7 @@
 import json
 import os
 import time
+from datetime import datetime, timedelta, timezone
 import requests
 import firebase_admin
 from firebase_admin import credentials, firestore
@@ -14,21 +15,22 @@ db = firestore.client()
 SCOREBOARD_URL = "https://site.web.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
 SUMMARY_URL = "https://site.web.api.espn.com/apis/site/v2/sports/basketball/nba/summary"
 
-INTERVAL_SECONDS = 15   # Update every 15 seconds
+INTERVAL_SECONDS = 15   # Update every 15 seconds while games are live
 MAX_RUN_SECONDS = 270   # Stop after ~4.5 minutes so the next cron run takes over cleanly
 
 session = requests.Session()
 session.headers.update({"User-Agent": "CourtEdgeLive/1.0"})
 
-def sync_once():
-    resp = session.get(SCOREBOARD_URL, timeout=15)
+def fetch_scoreboard(date_str=None):
+    params = {"dates": date_str} if date_str else {}
+    resp = session.get(SCOREBOARD_URL, params=params, timeout=15)
     resp.raise_for_status()
-    data = resp.json()
+    return resp.json()
 
+def parse_events(events):
     games_payload = []
     any_live = False
-
-    for event in data.get("events", []):
+    for event in events:
         game_id = event["id"]
         status = event["status"]["type"]["shortDetail"]
         state = event["status"]["type"]["state"]
@@ -72,12 +74,49 @@ def sync_once():
                             "MIN": stat_map.get("MIN", "0")
                         }
         games_payload.append(game_doc)
+    return games_payload, any_live
+
+def sync_once():
+    data = fetch_scoreboard()
+    events = data.get("events", [])
+
+    # Check if every game on today's slate is Final ("post") or empty
+    all_final = (not events) or all(
+        ev.get("status", {}).get("type", {}).get("state") == "post"
+        for ev in events
+    )
+
+    is_next_day = False
+    slate_date = data.get("day", {}).get("date", "")
+
+    if all_final:
+        # Calculate tomorrow's date from ESPN's current slate date (or UTC fallback)
+        if slate_date:
+            base_dt = datetime.strptime(slate_date, "%Y-%m-%d")
+        else:
+            base_dt = datetime.now(timezone.utc)
+
+        # Look ahead up to 3 days in case tomorrow has no scheduled NBA games
+        for days_ahead in (1, 2, 3):
+            next_dt = base_dt + timedelta(days=days_ahead)
+            next_data = fetch_scoreboard(next_dt.strftime("%Y%m%d"))
+            next_events = next_data.get("events", [])
+            if next_events:
+                events = next_events
+                slate_date = next_dt.strftime("%Y-%m-%d")
+                is_next_day = True
+                break
+
+    games_payload, any_live = parse_events(events)
 
     db.collection("nba").document("live_slate").set({
         "updatedAt": firestore.SERVER_TIMESTAMP,
+        "slateDate": slate_date,
+        "isNextDay": is_next_day,
         "games": games_payload
     })
-    print(f"Synced {len(games_payload)} NBA games (live={any_live}).")
+    label = f"NEXT DAY ({slate_date})" if is_next_day else f"TODAY ({slate_date})"
+    print(f"Synced {len(games_payload)} NBA games for {label} (live={any_live}).")
     return any_live
 
 # Poll every 15 seconds for up to ~4.5 minutes; exit early if no games are live
@@ -100,4 +139,4 @@ while True:
         print("Reached cycle window — exiting cleanly for the next run.")
         break
 
-    time.sleep(INTERVAL_SECONDS)    
+    time.sleep(INTERVAL_SECONDS)
