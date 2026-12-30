@@ -139,7 +139,6 @@ def get_espn_player_info_and_log(player_name, away_abbr, home_abbr):
             events_map = log_data.get("events", {})
 
             for season_type in log_data.get("seasonTypes", []):
-                # Only use Regular Season games
                 if "regular" not in season_type.get("displayName", "").lower():
                     continue
                 for cat in season_type.get("categories", []):
@@ -165,7 +164,6 @@ def get_espn_player_info_and_log(player_name, away_abbr, home_abbr):
                             "AST": float(stat_map["AST"]),
                         })
 
-            # Sort newest game first
             games.sort(key=lambda g: g.get("date", ""), reverse=True)
 
         return {
@@ -211,9 +209,6 @@ def ordinal(n):
 
 
 def build_under_picks(db, props_by_player):
-    live_doc = db.collection("nba").document("live_slate").get()
-    live_games = live_doc.to_dict().get("games", []) if live_doc.exists else []
-
     matchup_players = {}
     for player_name, info in props_by_player.items():
         m = info.get("matchup", "Unknown")
@@ -230,17 +225,17 @@ def build_under_picks(db, props_by_player):
         home_abbr = TEAM_NAME_TO_ABBR.get(home_name, "")
 
         picks = {}
+        all_candidates = {}
         for stat_key, label in [("PTS", "Points"), ("REB", "Rebounds"), ("AST", "Assists")]:
-            # Take top 6 players with the highest lines in this category and evaluate their REAL Under hit rates
+            # Evaluate ALL eligible players so every leg on Replace has full trends & DvP
             eligible = [
                 (name, info) for name, info in entries
                 if info.get("lines", {}).get(stat_key) is not None
             ]
             eligible.sort(key=lambda pair: pair[1]["lines"][stat_key], reverse=True)
-            top_pool = eligible[:6]
 
             scored_candidates = []
-            for player_name, info in top_pool:
+            for player_name, info in eligible:
                 line_val = info["lines"][stat_key]
                 odds_str = info.get("odds", {}).get(stat_key)
 
@@ -251,7 +246,6 @@ def build_under_picks(db, props_by_player):
                     continue
 
                 team_abbr = p_info["team"]
-                # Match opponent based on the player's actual team
                 if team_abbr == home_abbr:
                     is_home = True
                     opp_abbr = away_abbr
@@ -259,7 +253,7 @@ def build_under_picks(db, props_by_player):
                     is_home = False
                     opp_abbr = home_abbr
                 else:
-                    continue  # Skip mismatched/traded players
+                    continue
 
                 pos = p_info.get("position", "")
                 pos_key = pos if pos in ("PG", "SG", "SF", "PF", "C") else ("SG" if "G" in pos else ("SF" if "F" in pos else "C"))
@@ -272,7 +266,6 @@ def build_under_picks(db, props_by_player):
                 sp = trends.get("split", {"hit": 0, "total": 1})
                 sp_rate = sp["hit"] / sp["total"]
 
-                # Real Under score: prioritizes actual Last 5 Under hit rate, Home/Away hit rate, and tough DvP
                 dvp_score = (30 - dvp_rank) / 30.0
                 total_score = (l5_rate * 50) + (sp_rate * 30) + (dvp_score * 20)
                 confidence = min(95, max(30, int(round(total_score))))
@@ -299,14 +292,16 @@ def build_under_picks(db, props_by_player):
                 })
 
             if scored_candidates:
-                best = sorted(scored_candidates, key=lambda x: x["confidence"], reverse=True)[0]
-                picks[stat_key] = best
+                scored_candidates.sort(key=lambda x: x["confidence"], reverse=True)
+                picks[stat_key] = scored_candidates[0]
+                all_candidates[stat_key] = scored_candidates
 
         if picks:
             ai_suggestions.append({
                 "matchup": matchup,
                 "mode": "ALL UNDER",
-                "picks": picks
+                "picks": picks,
+                "candidates": all_candidates
             })
 
     db.collection("nba").document("ai_picks").set({
@@ -314,7 +309,7 @@ def build_under_picks(db, props_by_player):
         "mode": "ALL UNDER",
         "games": ai_suggestions
     })
-    print(f"Saved REAL-STATS ALL-UNDER AI picks for {len(ai_suggestions)} games (nba/ai_picks).")
+    print(f"Saved REAL-STATS ALL-UNDER AI picks with full candidates for {len(ai_suggestions)} games (nba/ai_picks).")
 
 
 def sync_player_props(max_games=6):

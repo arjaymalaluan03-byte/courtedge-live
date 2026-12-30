@@ -303,6 +303,11 @@
     };
 
     function getCandidatesForCategory(game, aiEntry, cat) {
+      // Use the full pre-analyzed list from sync_odds.py so EVERY Replace leg has trends & DvP
+      if (aiEntry && aiEntry.candidates && Array.isArray(aiEntry.candidates[cat]) && aiEntry.candidates[cat].length) {
+        return aiEntry.candidates[cat];
+      }
+
       const candidates = [];
       const seen = new Set();
 
