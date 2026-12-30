@@ -4,6 +4,10 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>CourtEdge Live — NBA Parlay Tracker</title>
+  <link rel="icon" type="image/svg+xml" href="/logo.svg" />
+  <link rel="apple-touch-icon" href="/logo.svg" />
+  <link rel="manifest" href="/manifest.json" />
+  <meta name="theme-color" content="#0b0f19" />
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     body { background: #0b0f19; color: #f1f5f9; font-family: system-ui, -apple-system, sans-serif; }
@@ -17,8 +21,8 @@
     <!-- Header -->
     <header class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-800 pb-4">
       <div>
-        <h1 class="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
-          <span class="inline-block w-3 h-3 rounded-full bg-emerald-400 animate-pulse"></span>
+        <h1 class="text-2xl font-bold tracking-tight text-white flex items-center gap-2.5">
+          <img src="/logo.svg" alt="CourtEdge Live" class="w-8 h-8 rounded-lg shadow-md shadow-emerald-500/20" />
           CourtEdge Live
         </h1>
         <p class="text-sm text-slate-400">Click any game below to view its All-Under AI picks &amp; live box score</p>
@@ -388,7 +392,6 @@
             parlayLegs = snap.data().legs || [];
             localStorage.setItem("courtedge_parlay_legs", JSON.stringify(parlayLegs));
           } else if (parlayLegs.length) {
-            // First login on this account: push existing local legs up to cloud
             setDoc(userParlayRef, { legs: parlayLegs });
           }
           renderParlay();
