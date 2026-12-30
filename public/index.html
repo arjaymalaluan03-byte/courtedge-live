@@ -25,7 +25,7 @@
       </div>
       <div class="flex items-center gap-3 text-xs">
         <span id="sync-status" class="px-3 py-1 rounded-full bg-slate-800 text-amber-300 border border-slate-700">
-          Connecting to Firestore...
+          Connecting to live feed...
         </span>
         <span id="last-updated" class="text-slate-400"></span>
       </div>
@@ -38,7 +38,7 @@
         <span id="selected-game-badge" class="text-xs text-sky-400 font-medium"></span>
       </div>
       <div id="games-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-        <div class="card p-4 text-slate-400 text-sm">Loading today's games from Firestore...</div>
+        <div class="card p-4 text-slate-400 text-sm">Loading today's games...</div>
       </div>
     </section>
 
@@ -205,11 +205,9 @@
       const target = playerName.trim().toLowerCase();
       for (const game of liveGames) {
         if (!game.players) continue;
-        // Exact match first
         if (game.players[playerName]) {
           return { game, stats: game.players[playerName], matchedName: playerName };
         }
-        // Case-insensitive fallback
         const foundKey = Object.keys(game.players).find(k => k.toLowerCase() === target);
         if (foundKey) {
           return { game, stats: game.players[foundKey], matchedName: foundKey };
@@ -242,38 +240,102 @@
     const aiPicksGrid = document.getElementById("ai-picks-grid");
     const aiPicksStatus = document.getElementById("ai-picks-status");
 
-    // 1. Live NBA Scoreboard (nba/live_slate)
-    onSnapshot(doc(db, "nba", "live_slate"), (snap) => {
-      if (!snap.exists()) {
-        syncStatusEl.textContent = "Waiting for sync_live.py...";
-        return;
+    // 1. Direct Live NBA Scoreboard + Box Scores (ESPN public API, every 10s)
+    async function fetchLiveFromESPN() {
+      try {
+        const res = await fetch(
+          "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard",
+          { cache: "no-store" }
+        );
+        if (!res.ok) throw new Error("Scoreboard HTTP " + res.status);
+        const data = await res.json();
+        const events = data.events || [];
+
+        const parsedGames = events.map((ev) => {
+          const comp = ev.competitions?.[0] || {};
+          const competitors = comp.competitors || [];
+          const home = competitors.find((c) => c.homeAway === "home") || {};
+          const away = competitors.find((c) => c.homeAway === "away") || {};
+          const statusObj = ev.status?.type || {};
+
+          return {
+            id: String(ev.id),
+            matchup: `${away.team?.abbreviation || "AWY"} @ ${home.team?.abbreviation || "HME"}`,
+            homeScore: parseInt(home.score || "0", 10),
+            awayScore: parseInt(away.score || "0", 10),
+            state: statusObj.state || "pre", // "pre", "in", or "post"
+            status: statusObj.shortDetail || statusObj.description || "",
+            players: {}
+          };
+        });
+
+        // Fetch live box scores in parallel for active & finished games
+        await Promise.all(
+          parsedGames
+            .filter((g) => g.state === "in" || g.state === "post")
+            .map(async (g) => {
+              try {
+                const sRes = await fetch(
+                  `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=${g.id}`,
+                  { cache: "no-store" }
+                );
+                if (!sRes.ok) return;
+                const sData = await sRes.json();
+                const teams = sData.boxscore?.players || [];
+
+                teams.forEach((teamBlock) => {
+                  const statGroup = teamBlock.statistics?.[0];
+                  if (!statGroup) return;
+                  const labels = statGroup.labels || [];
+                  const idx = (name) => labels.indexOf(name);
+                  const minI = idx("MIN"), ptsI = idx("PTS"), rebI = idx("REB"),
+                        astI = idx("AST"), tpmI = idx("3PT");
+
+                  (statGroup.athletes || []).forEach((a) => {
+                    const name = a.athlete?.displayName;
+                    const vals = a.stats || [];
+                    if (!name || !vals.length) return;
+                    const tpmRaw = tpmI >= 0 ? String(vals[tpmI] || "0") : "0";
+                    g.players[name] = {
+                      MIN: minI >= 0 ? vals[minI] || "0" : "0",
+                      PTS: ptsI >= 0 ? parseInt(vals[ptsI] || "0", 10) : 0,
+                      REB: rebI >= 0 ? parseInt(vals[rebI] || "0", 10) : 0,
+                      AST: astI >= 0 ? parseInt(vals[astI] || "0", 10) : 0,
+                      "3PM": parseInt(tpmRaw.split("-")[0] || "0", 10)
+                    };
+                  });
+                });
+              } catch (_) {
+                // Ignore transient single-game boxscore errors
+              }
+            })
+        );
+
+        liveGames = parsedGames;
+        if (!selectedGameId && liveGames.length) {
+          selectedGameId = liveGames[0].id;
+        }
+
+        syncStatusEl.textContent = `LIVE • ${liveGames.length} Games`;
+        syncStatusEl.className = "px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30";
+        lastUpdatedEl.textContent = "Updated " + new Date().toLocaleTimeString();
+
+        renderGames();
+        populateBoxScoreSelector();
+        updatePlayerDatalist();
+        renderSelectedGameAnalysis();
+        renderParlay();
+        renderBoxScore();
+      } catch (err) {
+        syncStatusEl.textContent = "Live Sync Error: " + err.message;
+        syncStatusEl.className = "px-3 py-1 rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/30";
       }
-      const data = snap.data();
-      liveGames = data.games || [];
+    }
 
-      if (!selectedGameId && liveGames.length) {
-        selectedGameId = liveGames[0].id;
-      }
+    fetchLiveFromESPN();
+    setInterval(fetchLiveFromESPN, 10000); // refresh every 10 seconds
 
-      syncStatusEl.textContent = `LIVE • ${liveGames.length} Games`;
-      syncStatusEl.className = "px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30";
-
-      if (data.updatedAt && data.updatedAt.toDate) {
-        lastUpdatedEl.textContent = "Updated " + data.updatedAt.toDate().toLocaleTimeString();
-      }
-
-      renderGames();
-      populateBoxScoreSelector();
-      updatePlayerDatalist();
-      renderSelectedGameAnalysis();
-      renderParlay();
-      renderBoxScore();
-    }, (err) => {
-      syncStatusEl.textContent = "Firestore Error: " + err.message;
-      syncStatusEl.className = "px-3 py-1 rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/30";
-    });
-
-    // 2. Daily Sportsbook Player Props (nba/daily_props)
+    // 2. Daily Sportsbook Player Props (nba/daily_props from Firestore)
     onSnapshot(doc(db, "nba", "daily_props"), (snap) => {
       if (!snap.exists()) return;
       dailyProps = snap.data().players || {};
@@ -283,7 +345,7 @@
       renderParlay();
     });
 
-    // 3. AI Analysis All-Under Picks (nba/ai_picks)
+    // 3. AI Analysis All-Under Picks (nba/ai_picks from Firestore)
     onSnapshot(doc(db, "nba", "ai_picks"), (snap) => {
       if (!snap.exists()) return;
       aiGames = snap.data().games || [];
@@ -523,7 +585,6 @@
       }
 
       parlayList.innerHTML = parlayLegs.map((leg, idx) => {
-        // Automatically find the player across ALL live games!
         const found = findPlayerAcrossLiveGames(leg.player);
         const game = found ? found.game : null;
         const propEntry = dailyProps[leg.player];
