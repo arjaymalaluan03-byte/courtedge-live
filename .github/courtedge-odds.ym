@@ -1,0 +1,23 @@
+name: CourtEdge Daily Odds
+
+on:
+  schedule:
+    # Runs once daily at 22:17 UTC (6:17 AM PHT, non-peak minute before games)
+    - cron: "17 22 * * *"
+  workflow_dispatch:
+
+jobs:
+  sync_odds:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r backend/requirements.txt
+      - name: Run daily odds sync
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          ODDS_API_KEY: ${{ secrets.ODDS_API_KEY }}
+        run: python backend/sync_odds.py
