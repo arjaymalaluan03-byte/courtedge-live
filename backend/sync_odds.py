@@ -24,11 +24,9 @@ MARKET_MAP = {
     "player_threes": "3PM"
 }
 
-# Prioritize sharp/major books for more accurate consensus lines
 PREFERRED_BOOKS = ["draftkings", "fanduel", "betmgm", "caesars"]
 
 # 2026-27 NBA DvP ranks (1 = toughest defense / fewest allowed -> best for UNDER)
-# Update these anytime as the season progresses
 DVP_RANKS_2026 = {
     "BOS": {"PG": 1, "SG": 4, "SF": 5, "PF": 6, "C": 1},
     "NYK": {"PG": 6, "SG": 1, "SF": 7, "PF": 9, "C": 10},
@@ -75,8 +73,16 @@ TEAM_NAME_TO_ABBR = {
     "Toronto Raptors": "TOR", "Utah Jazz": "UTA", "Washington Wizards": "WAS",
 }
 
+# Normalize ESPN alternate abbreviations to match our 3-letter keys
+ESPN_ABBR_FIX = {"GS": "GSW", "NO": "NOP", "NY": "NYK", "SA": "SAS", "UTAH": "UTA", "WSH": "WAS"}
+
 session = requests.Session()
 session.headers.update({"User-Agent": "CourtEdgeLive/1.0"})
+
+
+def norm_abbr(abbr):
+    a = (abbr or "").upper().strip()
+    return ESPN_ABBR_FIX.get(a, a)
 
 
 def decimal_to_american(dec):
@@ -88,11 +94,11 @@ def decimal_to_american(dec):
 
 
 def get_espn_player_info_and_log(player_name, away_abbr, home_abbr):
-    """Fetch player team, position, and recent game log from ESPN (free)."""
+    """Fetch accurate player team, position, and recent game log from ESPN."""
     try:
         search_resp = session.get(
             "https://site.web.api.espn.com/apis/common/v3/search",
-            params={"query": player_name, "limit": 3, "type": "player", "sport": "basketball", "league": "nba"},
+            params={"query": player_name, "limit": 5, "type": "player", "sport": "basketball", "league": "nba"},
             timeout=10,
         )
         if not search_resp.ok:
@@ -100,12 +106,29 @@ def get_espn_player_info_and_log(player_name, away_abbr, home_abbr):
         items = search_resp.json().get("items", [])
         if not items:
             return None
-        athlete = items[0]
-        athlete_id = athlete.get("id")
-        team_abbr = athlete.get("team", {}).get("abbreviation", "")
-        pos = athlete.get("position", {}).get("abbreviation", "")
 
-        # Fetch game log
+        # Prefer exact name match
+        athlete = next(
+            (it for it in items if it.get("displayName", "").lower() == player_name.lower()),
+            items[0]
+        )
+        athlete_id = athlete.get("id")
+        if not athlete_id:
+            return None
+
+        # 1. Fetch player profile for accurate current team & position
+        prof_resp = session.get(
+            f"https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/{athlete_id}",
+            timeout=10,
+        )
+        team_abbr = ""
+        pos = ""
+        if prof_resp.ok:
+            a_data = prof_resp.json().get("athlete", {})
+            team_abbr = norm_abbr(a_data.get("team", {}).get("abbreviation", ""))
+            pos = a_data.get("position", {}).get("abbreviation", "")
+
+        # 2. Fetch game log using LABELS (not names!) so PTS/REB/AST parse accurately
         log_resp = session.get(
             f"https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/athletes/{athlete_id}/gamelog",
             timeout=10,
@@ -113,33 +136,46 @@ def get_espn_player_info_and_log(player_name, away_abbr, home_abbr):
         games = []
         if log_resp.ok:
             log_data = log_resp.json()
-            labels = log_data.get("names", [])
+            labels = log_data.get("labels", [])  # ["MIN", "FG", "FG%", "3PT", "3P%", "FT", "FT%", "REB", "AST", "BLK", "STL", "PF", "TO", "PTS"]
             events_map = log_data.get("events", {})
+
             for season_type in log_data.get("seasonTypes", []):
+                # Only use Regular Season games
+                if "regular" not in season_type.get("displayName", "").lower():
+                    continue
                 for cat in season_type.get("categories", []):
                     for ev in cat.get("events", []):
-                        ev_id = ev.get("eventId")
+                        ev_id = str(ev.get("eventId", ""))
                         stats = ev.get("stats", [])
                         if not stats or len(stats) != len(labels):
                             continue
                         stat_map = dict(zip(labels, stats))
+                        if "PTS" not in stat_map or "REB" not in stat_map or "AST" not in stat_map:
+                            continue
                         ev_meta = events_map.get(ev_id, {})
-                        opp_abbr = ev_meta.get("opponent", {}).get("abbreviation", "")
+                        opp_abbr = norm_abbr(ev_meta.get("opponent", {}).get("abbreviation", ""))
                         at_vs = ev_meta.get("atVs", "")
-                        is_home = at_vs == "vs"
+                        is_home = (at_vs == "vs")
+
                         games.append({
+                            "date": ev_meta.get("gameDate", ""),
                             "opp": opp_abbr,
                             "is_home": is_home,
-                            "PTS": float(stat_map.get("PTS", 0) or 0),
-                            "REB": float(stat_map.get("REB", 0) or 0),
-                            "AST": float(stat_map.get("AST", 0) or 0),
+                            "PTS": float(stat_map["PTS"]),
+                            "REB": float(stat_map["REB"]),
+                            "AST": float(stat_map["AST"]),
                         })
+
+            # Sort newest game first
+            games.sort(key=lambda g: g.get("date", ""), reverse=True)
+
         return {
             "team": team_abbr,
             "position": pos,
             "games": games
         }
-    except Exception:
+    except Exception as e:
+        print(f"  [ESPN lookup error for {player_name}]: {e}")
         return None
 
 
@@ -148,22 +184,19 @@ def compute_trends(games, stat_key, line_val, opp_abbr, is_home):
         return {}
     trends = {}
 
-    # Last 5 games (Under hits when stat < line)
     last5 = games[:5]
     if last5:
-        hits = sum(1 for g in last5 if g.get(stat_key, 0) < line_val)
+        hits = sum(1 for g in last5 if g[stat_key] < line_val)
         trends["last5"] = {"hit": hits, "total": len(last5)}
 
-    # Head-to-head vs opponent
     h2h = [g for g in games if g.get("opp") == opp_abbr][:5]
     if h2h:
-        hits = sum(1 for g in h2h if g.get(stat_key, 0) < line_val)
+        hits = sum(1 for g in h2h if g[stat_key] < line_val)
         trends["h2h"] = {"hit": hits, "total": len(h2h)}
 
-    # Home / Away split
     split_games = [g for g in games if g.get("is_home") == is_home][:10]
     if split_games:
-        hits = sum(1 for g in split_games if g.get(stat_key, 0) < line_val)
+        hits = sum(1 for g in split_games if g[stat_key] < line_val)
         trends["split"] = {
             "label": "home" if is_home else "away",
             "hit": hits,
@@ -199,27 +232,57 @@ def build_under_picks(db, props_by_player):
 
         picks = {}
         for stat_key, label in [("PTS", "Points"), ("REB", "Rebounds"), ("AST", "Assists")]:
-            candidates = []
-            for player_name, info in entries:
-                line_val = info.get("lines", {}).get(stat_key)
-                if line_val is None:
-                    continue
+            # Take top 6 players with the highest lines in this category and evaluate their REAL Under hit rates
+            eligible = [
+                (name, info) for name, info in entries
+                if info.get("lines", {}).get(stat_key) is not None
+            ]
+            eligible.sort(key=lambda pair: pair[1]["lines"][stat_key], reverse=True)
+            top_pool = eligible[:6]
 
+            scored_candidates = []
+            for player_name, info in top_pool:
+                line_val = info["lines"][stat_key]
                 odds_str = info.get("odds", {}).get(stat_key)
 
-                current_stat = None
-                for g in live_games:
-                    if player_name in g.get("players", {}):
-                        current_stat = g["players"][player_name].get(stat_key)
-                        break
+                if player_name not in player_cache:
+                    player_cache[player_name] = get_espn_player_info_and_log(player_name, away_abbr, home_abbr)
+                p_info = player_cache[player_name]
+                if not p_info or not p_info.get("games"):
+                    continue
 
-                opp_abbr = home_abbr or away_abbr
-                dvp_rank = DVP_RANKS_2026.get(opp_abbr, {}).get("PG", 15)
-                dvp_bonus = 8 if dvp_rank <= 10 else (0 if dvp_rank <= 20 else -5)
-                confidence = min(94, max(58, int(64 + dvp_bonus + (line_val * 0.55))))
+                team_abbr = p_info["team"]
+                # Match opponent based on the player's actual team
+                if team_abbr == home_abbr:
+                    is_home = True
+                    opp_abbr = away_abbr
+                elif team_abbr == away_abbr:
+                    is_home = False
+                    opp_abbr = home_abbr
+                else:
+                    continue  # Skip mismatched/traded players
 
-                candidates.append({
+                pos = p_info.get("position", "")
+                pos_key = pos if pos in ("PG", "SG", "SF", "PF", "C") else ("SG" if "G" in pos else ("SF" if "F" in pos else "C"))
+                dvp_rank = DVP_RANKS_2026.get(opp_abbr, {}).get(pos_key, 15)
+                dvp_rating = "Tough" if dvp_rank <= 10 else ("Average" if dvp_rank <= 20 else "Soft")
+
+                trends = compute_trends(p_info["games"], stat_key, line_val, opp_abbr, is_home)
+                l5 = trends.get("last5", {"hit": 0, "total": 1})
+                l5_rate = l5["hit"] / l5["total"]
+                sp = trends.get("split", {"hit": 0, "total": 1})
+                sp_rate = sp["hit"] / sp["total"]
+
+                # Real Under score: prioritizes actual Last 5 Under hit rate, Home/Away hit rate, and tough DvP
+                dvp_score = (30 - dvp_rank) / 30.0
+                total_score = (l5_rate * 50) + (sp_rate * 30) + (dvp_score * 20)
+                confidence = min(95, max(30, int(round(total_score))))
+
+                scored_candidates.append({
                     "player": player_name,
+                    "team": team_abbr,
+                    "opponent": opp_abbr,
+                    "position": pos_key,
                     "stat": stat_key,
                     "label": label,
                     "line": line_val,
@@ -227,41 +290,17 @@ def build_under_picks(db, props_by_player):
                     "book": info.get("book", "Consensus"),
                     "direction": "Under",
                     "confidence": confidence,
-                    "current": current_stat,
-                    "reasoning": f"All-Under play: {player_name} Under {line_val} {label} ({info.get('book', 'Book')})."
+                    "trends": trends,
+                    "dvp": {
+                        "rank": dvp_rank,
+                        "label": f"{opp_abbr} allows {ordinal(dvp_rank)} fewest {stat_key} to {pos_key}s",
+                        "rating": dvp_rating
+                    },
+                    "reasoning": f"Under {line_val} {label}: hit {l5['hit']}/{l5['total']} of last 5 games vs {opp_abbr}."
                 })
 
-            if candidates:
-                best = sorted(candidates, key=lambda x: x["confidence"], reverse=True)[0]
-                p_name = best["player"]
-
-                # Enrich the winning pick with real ESPN game logs & position DvP
-                if p_name not in player_cache:
-                    player_cache[p_name] = get_espn_player_info_and_log(p_name, away_abbr, home_abbr)
-                p_info = player_cache[p_name]
-
-                team_abbr = (p_info or {}).get("team") or ""
-                pos = (p_info or {}).get("position") or ""
-                is_home = (team_abbr == home_abbr) if team_abbr else True
-                opp_abbr = away_abbr if is_home else home_abbr
-
-                # Normalize position (e.g. "G" -> "SG", "F" -> "SF")
-                pos_key = pos if pos in ("PG", "SG", "SF", "PF", "C") else ("SG" if "G" in pos else ("SF" if "F" in pos else "C"))
-                dvp_rank = DVP_RANKS_2026.get(opp_abbr, {}).get(pos_key, 15)
-                dvp_rating = "Tough" if dvp_rank <= 10 else ("Average" if dvp_rank <= 20 else "Soft")
-
-                best["team"] = team_abbr or away_abbr
-                best["opponent"] = opp_abbr
-                best["position"] = pos_key
-                best["dvp"] = {
-                    "rank": dvp_rank,
-                    "label": f"{opp_abbr} allows {ordinal(dvp_rank)} fewest {stat_key} to {pos_key}s",
-                    "rating": dvp_rating
-                }
-
-                if p_info and p_info.get("games"):
-                    best["trends"] = compute_trends(p_info["games"], stat_key, best["line"], opp_abbr, is_home)
-
+            if scored_candidates:
+                best = sorted(scored_candidates, key=lambda x: x["confidence"], reverse=True)[0]
                 picks[stat_key] = best
 
         if picks:
@@ -276,7 +315,7 @@ def build_under_picks(db, props_by_player):
         "mode": "ALL UNDER",
         "games": ai_suggestions
     })
-    print(f"Saved ALL-UNDER AI picks with trends & DvP for {len(ai_suggestions)} games (nba/ai_picks).")
+    print(f"Saved REAL-STATS ALL-UNDER AI picks for {len(ai_suggestions)} games (nba/ai_picks).")
 
 
 def sync_player_props(max_games=6):
