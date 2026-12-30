@@ -16,12 +16,11 @@ db = firestore.client()
 ODDS_API_KEY = os.environ["ODDS_API_KEY"]
 BASE_URL = "https://api.the-odds-api.com/v4/sports/basketball_nba"
 
-MARKETS = "player_points,player_rebounds,player_assists,player_threes"
+MARKETS = "player_points,player_rebounds,player_assists"
 MARKET_MAP = {
     "player_points": "PTS",
     "player_rebounds": "REB",
-    "player_assists": "AST",
-    "player_threes": "3PM"
+    "player_assists": "AST"
 }
 
 PREFERRED_BOOKS = ["draftkings", "fanduel", "betmgm", "caesars"]
@@ -136,7 +135,7 @@ def get_espn_player_info_and_log(player_name, away_abbr, home_abbr):
         games = []
         if log_resp.ok:
             log_data = log_resp.json()
-            labels = log_data.get("labels", [])  # ["MIN", "FG", "FG%", "3PT", "3P%", "FT", "FT%", "REB", "AST", "BLK", "STL", "PF", "TO", "PTS"]
+            labels = log_data.get("labels", [])
             events_map = log_data.get("events", {})
 
             for season_type in log_data.get("seasonTypes", []):
