@@ -188,15 +188,20 @@
       "Toronto Raptors": "TOR", "Utah Jazz": "UTA", "Washington Wizards": "WAS"
     };
 
+    const ESPN_ABBR_FIX = { GS: "GSW", NO: "NOP", NY: "NYK", SA: "SAS", UTAH: "UTA", WSH: "WAS" };
     const CAT_LABELS = { PTS: "Points", REB: "Rebounds", AST: "Assists" };
 
+    function normMatchup(m) {
+      if (!m) return "";
+      return m.split(" @ ").map(s => {
+        const key = s.trim();
+        const abbr = TEAM_NAME_TO_ABBR[key] || key;
+        return ESPN_ABBR_FIX[abbr] || abbr;
+      }).join(" @ ");
+    }
+
     function toAbbrMatchup(fullMatchup) {
-      if (!fullMatchup) return "";
-      const parts = fullMatchup.split(" @ ");
-      if (parts.length !== 2) return fullMatchup;
-      const away = TEAM_NAME_TO_ABBR[parts[0].trim()] || parts[0].trim();
-      const home = TEAM_NAME_TO_ABBR[parts[1].trim()] || parts[1].trim();
-      return `${away} @ ${home}`;
+      return normMatchup(fullMatchup);
     }
 
     // Search EVERY live game to find a player's stats (case-insensitive)
@@ -285,6 +290,7 @@
     onSnapshot(doc(db, "nba", "ai_picks"), (snap) => {
       if (!snap.exists()) return;
       aiGames = snap.data().games || [];
+      renderGames();
       renderSelectedGameAnalysis();
     });
 
@@ -308,7 +314,7 @@
 
       Object.entries(dailyProps).forEach(([playerName, info]) => {
         if (seen.has(playerName)) return;
-        if (toAbbrMatchup(info.matchup) !== game.matchup) return;
+        if (normMatchup(info.matchup) !== normMatchup(game.matchup)) return;
         if (!info.lines || info.lines[cat] === undefined) return;
 
         const lineVal = info.lines[cat];
@@ -346,7 +352,7 @@
           ? "border-sky-400 ring-1 ring-sky-400/50 bg-slate-800/80"
           : "border-slate-800 hover:border-slate-600";
         const stateColor = g.state === "in" ? "text-emerald-400" : g.state === "post" ? "text-slate-400" : "text-amber-300";
-        const hasAi = aiGames.some(a => toAbbrMatchup(a.matchup) === g.matchup);
+        const hasAi = aiGames.some(a => normMatchup(a.matchup) === normMatchup(g.matchup));
         return `
           <div class="card p-4 flex items-center justify-between cursor-pointer transition ${borderClass}"
                onclick="window.selectGame('${g.id}')">
@@ -375,8 +381,8 @@
       selectedGameBadge.textContent = `Analyzing: ${game.matchup}`;
       aiPicksTitle.textContent = `AI Analysis — ${game.matchup} (All-Under Picks)`;
 
-      const aiEntry = aiGames.find(a => toAbbrMatchup(a.matchup) === game.matchup);
-      if (!aiEntry && !Object.values(dailyProps).some(info => toAbbrMatchup(info.matchup) === game.matchup)) {
+      const aiEntry = aiGames.find(a => normMatchup(a.matchup) === normMatchup(game.matchup));
+      if (!aiEntry && !Object.values(dailyProps).some(info => normMatchup(info.matchup) === normMatchup(game.matchup))) {
         aiPicksStatus.textContent = "NO ODDS YET";
         aiPicksGrid.innerHTML = `
           <div class="md:col-span-3 bg-slate-900/60 border border-dashed border-slate-700 rounded-lg p-6 text-center text-sm text-slate-400">
@@ -399,7 +405,7 @@
         const canReplace = candidates.length > 1;
         const safePlayer = p.player.replace(/'/g, "\\'");
 
-        const [awayAbbr, homeAbbr] = (game.matchup || " @ ").split(" @ ");
+        const [awayAbbr, homeAbbr] = normMatchup(game.matchup || " @ ").split(" @ ");
         const opp = p.opponent || (p.team === homeAbbr ? awayAbbr : homeAbbr);
         const pct = (hit, total) => (total > 0 ? Math.round((hit / total) * 100) + "%" : "—");
 
