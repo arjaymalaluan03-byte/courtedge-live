@@ -390,7 +390,7 @@
       aiPicksGrid.innerHTML = ["PTS", "REB", "AST"].map(cat => {
         const candidates = getCandidatesForCategory(game, aiEntry, cat);
         if (!candidates.length) {
-          return `<div class="bg-slate-900/60 border border-slate-800 rounded-lg p-4 text-xs text-slate-500">No ${cat} pick available.</div>`;
+          return `<div class="bg-[#181c24] border border-slate-800 rounded-xl p-4 text-xs text-slate-500">No ${cat} pick available.</div>`;
         }
 
         const rawIdx = (replaceIndexMap[game.id] && replaceIndexMap[game.id][cat]) || 0;
@@ -399,31 +399,98 @@
         const canReplace = candidates.length > 1;
         const safePlayer = p.player.replace(/'/g, "\\'");
 
+        const [awayAbbr, homeAbbr] = (game.matchup || " @ ").split(" @ ");
+        const opp = p.opponent || (p.team === homeAbbr ? awayAbbr : homeAbbr);
+        const pct = (hit, total) => (total > 0 ? Math.round((hit / total) * 100) + "%" : "—");
+
+        // Build clean scannable trend + Defense vs Position rows
+        const rowsHtml = [];
+        if (p.trends?.last5) {
+          const { hit, total } = p.trends.last5;
+          rowsHtml.push(`
+            <div class="flex items-center justify-between text-xs py-1">
+              <span class="text-slate-300 flex items-center gap-2">⚡ <span>Hit in ${hit} of last ${total} games</span></span>
+              <span class="font-bold text-white tabular-nums">${pct(hit, total)}</span>
+            </div>`);
+        }
+        if (p.trends?.h2h) {
+          const { hit, total } = p.trends.h2h;
+          rowsHtml.push(`
+            <div class="flex items-center justify-between text-xs py-1">
+              <span class="text-slate-300 flex items-center gap-2">🛡️ <span>Hit in ${hit} of last ${total} games vs ${opp}</span></span>
+              <span class="font-bold text-white tabular-nums">${pct(hit, total)}</span>
+            </div>`);
+        }
+        if (p.trends?.split) {
+          const { label, hit, total } = p.trends.split;
+          rowsHtml.push(`
+            <div class="flex items-center justify-between text-xs py-1">
+              <span class="text-slate-300 flex items-center gap-2">📍 <span>Hit in ${hit} of last ${total} ${label} games</span></span>
+              <span class="font-bold text-white tabular-nums">${pct(hit, total)}</span>
+            </div>`);
+        }
+        if (p.dvp) {
+          const posText = p.position ? ` to ${p.position}s` : "";
+          const dvpText = p.dvp.label || `vs ${opp}: #${p.dvp.rank} defense${posText}`;
+          const dvpBadgeColor = p.dvp.rank <= 10
+            ? "text-emerald-400"
+            : p.dvp.rank >= 21
+              ? "text-rose-400"
+              : "text-amber-300";
+          rowsHtml.push(`
+            <div class="flex items-center justify-between text-xs py-1 border-t border-slate-800/80 mt-1 pt-2">
+              <span class="text-slate-300 flex items-center gap-2">🎯 <span>${dvpText}</span></span>
+              <span class="font-bold ${dvpBadgeColor} tabular-nums">#${p.dvp.rank}</span>
+            </div>`);
+        }
+
+        // Fallback when sync_odds.py hasn't added structured trends/dvp yet
+        const bodyContent = rowsHtml.length
+          ? `<div class="space-y-0.5 pt-2">${rowsHtml.join("")}</div>`
+          : `<div class="pt-2 space-y-1.5">
+               <div class="flex items-center justify-between text-xs">
+                 <span class="text-slate-400">🎯 Opp. DvP (${opp} vs ${cat})</span>
+                 <span class="text-slate-500 font-medium">Pending sync</span>
+               </div>
+               <p class="text-[11px] text-slate-400 leading-relaxed">${p.reasoning || ""}</p>
+             </div>`;
+
         return `
-          <div class="bg-slate-900/80 border border-slate-800 hover:border-sky-500/40 transition rounded-lg p-4 flex flex-col justify-between space-y-3">
-            <div class="space-y-2">
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-[11px] font-bold uppercase tracking-wider text-sky-400">${p.label} (${cat})</span>
-                <span class="text-[11px] px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 font-semibold">
-                  ${p.confidence}% Conf.
-                </span>
+          <div class="bg-[#181c24] border border-slate-800 hover:border-sky-500/40 transition rounded-xl p-4 flex flex-col justify-between space-y-3">
+            <div>
+              <!-- Header row matching clean card layout -->
+              <div class="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-800/80">
+                <div class="flex items-center gap-3 min-w-0">
+                  <div class="w-9 h-9 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-[11px] font-bold text-sky-300 shrink-0">
+                    ${p.team || cat}
+                  </div>
+                  <div class="min-w-0">
+                    <div class="text-sm font-bold text-white truncate">
+                      ${p.player} <span class="text-xs font-normal text-slate-400">vs ${opp}</span>
+                    </div>
+                    <div class="text-xs font-semibold text-slate-200">
+                      ${p.direction} ${p.line} ${p.label}
+                    </div>
+                  </div>
+                </div>
+                <div class="text-right shrink-0">
+                  <div class="text-sm font-bold text-white tabular-nums">${p.odds || p.confidence + "%"}</div>
+                  <div class="text-[10px] text-slate-500">${activeIdx + 1}/${candidates.length}</div>
+                </div>
               </div>
-              <div class="text-base font-bold text-white flex items-center justify-between gap-2">
-                <span>${p.player}</span>
-                <span class="text-[10px] font-normal text-slate-500">${activeIdx + 1}/${candidates.length}</span>
-              </div>
-              <div class="text-sm font-semibold text-sky-400">${p.direction} ${p.line} ${cat}
-                <span class="text-[11px] font-normal text-slate-500 ml-1">(${p.book})</span>
-              </div>
-              <p class="text-xs text-slate-400 leading-relaxed">${p.reasoning}</p>
+
+              <!-- Trend & DvP Rows -->
+              ${bodyContent}
             </div>
-            <div class="grid grid-cols-2 gap-2">
+
+            <!-- Actions -->
+            <div class="grid grid-cols-2 gap-2 pt-1">
               <button onclick="window.addAiPick('${safePlayer}', '${cat}', ${p.line})"
-                class="text-xs font-semibold py-1.5 rounded-md bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition">
+                class="text-xs font-semibold py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition">
                 + Track Leg
               </button>
               <button onclick="window.replacePick('${game.id}', '${cat}')" ${canReplace ? "" : "disabled"}
-                class="text-xs font-semibold py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 border border-slate-700 transition">
+                class="text-xs font-semibold py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 border border-slate-700 transition">
                 ↻ Replace
               </button>
             </div>
