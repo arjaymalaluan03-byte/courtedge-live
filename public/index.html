@@ -240,15 +240,20 @@
     const aiPicksGrid = document.getElementById("ai-picks-grid");
     const aiPicksStatus = document.getElementById("ai-picks-status");
 
-    // 1. Direct Live NBA Scoreboard + Box Scores (ESPN public API, every 10s)
+    // Helper to fetch ESPN through a CORS proxy (since ESPN blocks direct browser requests with 403/CORS)
+    async function fetchEspnJson(url) {
+      const proxyUrl = `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`;
+      const res = await fetch(proxyUrl, { cache: "no-store" });
+      if (!res.ok) throw new Error("Proxy HTTP " + res.status);
+      return await res.json();
+    }
+
+    // 1. Direct Live NBA Scoreboard + Box Scores (ESPN via CORS proxy, every 10s)
     async function fetchLiveFromESPN() {
       try {
-        const res = await fetch(
-          "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard",
-          { cache: "no-store" }
+        const data = await fetchEspnJson(
+          "https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
         );
-        if (!res.ok) throw new Error("Scoreboard HTTP " + res.status);
-        const data = await res.json();
         const events = data.events || [];
 
         const parsedGames = events.map((ev) => {
@@ -263,7 +268,7 @@
             matchup: `${away.team?.abbreviation || "AWY"} @ ${home.team?.abbreviation || "HME"}`,
             homeScore: parseInt(home.score || "0", 10),
             awayScore: parseInt(away.score || "0", 10),
-            state: statusObj.state || "pre", // "pre", "in", or "post"
+            state: statusObj.state || "pre",
             status: statusObj.shortDetail || statusObj.description || "",
             players: {}
           };
@@ -275,12 +280,9 @@
             .filter((g) => g.state === "in" || g.state === "post")
             .map(async (g) => {
               try {
-                const sRes = await fetch(
-                  `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=${g.id}`,
-                  { cache: "no-store" }
+                const sData = await fetchEspnJson(
+                  `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=${g.id}`
                 );
-                if (!sRes.ok) return;
-                const sData = await sRes.json();
                 const teams = sData.boxscore?.players || [];
 
                 teams.forEach((teamBlock) => {
