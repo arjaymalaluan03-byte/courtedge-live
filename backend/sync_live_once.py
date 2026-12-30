@@ -1,0 +1,67 @@
+import json
+import os
+import requests
+import firebase_admin
+from firebase_admin import credentials, firestore
+
+# Read Firebase key from GitHub Secrets instead of a local file
+cred_info = json.loads(os.environ["FIREBASE_SERVICE_ACCOUNT"])
+cred = credentials.Certificate(cred_info)
+firebase_admin.initialize_app(cred)
+db = firestore.client()
+
+SCOREBOARD_URL = "https://site.web.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard"
+SUMMARY_URL = "https://site.web.api.espn.com/apis/site/v2/sports/basketball/nba/summary"
+
+resp = requests.get(SCOREBOARD_URL, timeout=15)
+resp.raise_for_status()
+data = resp.json()
+
+games_payload = []
+for event in data.get("events", []):
+    game_id = event["id"]
+    status = event["status"]["type"]["shortDetail"]
+    state = event["status"]["type"]["state"]
+    competitors = event["competitions"][0]["competitors"]
+    home = next(c for c in competitors if c["homeAway"] == "home")
+    away = next(c for c in competitors if c["homeAway"] == "away")
+
+    game_doc = {
+        "id": game_id,
+        "matchup": f"{away['team']['abbreviation']} @ {home['team']['abbreviation']}",
+        "homeScore": int(home.get("score", 0) or 0),
+        "awayScore": int(away.get("score", 0) or 0),
+        "status": status,
+        "state": state,
+        "players": {}
+    }
+
+    if state in ("in", "post"):
+        box_resp = requests.get(SUMMARY_URL, params={"event": game_id}, timeout=15)
+        if box_resp.ok:
+            for team_box in box_resp.json().get("boxscore", {}).get("players", []):
+                stats_list = team_box.get("statistics", [])
+                if not stats_list:
+                    continue
+                labels = stats_list[0].get("labels", [])
+                for athlete_entry in stats_list[0].get("athletes", []):
+                    name = athlete_entry["athlete"]["displayName"]
+                    values = athlete_entry.get("stats", [])
+                    if not values:
+                        continue
+                    stat_map = dict(zip(labels, values))
+                    fg3_raw = stat_map.get("3PT", "0-0")
+                    game_doc["players"][name] = {
+                        "PTS": int(stat_map.get("PTS", 0) or 0),
+                        "REB": int(stat_map.get("REB", 0) or 0),
+                        "AST": int(stat_map.get("AST", 0) or 0),
+                        "3PM": int(fg3_raw.split("-")[0]) if "-" in fg3_raw else 0,
+                        "MIN": stat_map.get("MIN", "0")
+                    }
+    games_payload.append(game_doc)
+
+db.collection("nba").document("live_slate").set({
+    "updatedAt": firestore.SERVER_TIMESTAMP,
+    "games": games_payload
+})
+print(f"Synced {len(games_payload)} NBA games.")

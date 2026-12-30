@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CourtEdge Live — NBA Parlay Tracker</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    body { background: #0b0f19; color: #f1f5f9; font-family: system-ui, -apple-system, sans-serif; }
+    .card { background: #131b2e; border: 1px solid #1e293b; border-radius: 0.75rem; }
+    .progress-bar { transition: width 0.5s ease; }
+  </style>
+</head>
+<body class="min-h-screen p-4 md:p-6">
+  <div class="max-w-6xl mx-auto space-y-6">
+
+    <!-- Header -->
+    <header class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-800 pb-4">
+      <div>
+        <h1 class="text-2xl font-bold tracking-tight text-white flex items-center gap-2">
+          <span class="inline-block w-3 h-3 rounded-full bg-emerald-400 animate-pulse"></span>
+          CourtEdge Live
+        </h1>
+        <p class="text-sm text-slate-400">Click any game below to view its All-Under AI picks &amp; live box score</p>
+      </div>
+      <div class="flex items-center gap-3 text-xs">
+        <span id="sync-status" class="px-3 py-1 rounded-full bg-slate-800 text-amber-300 border border-slate-700">
+          Connecting to Firestore...
+        </span>
+        <span id="last-updated" class="text-slate-400"></span>
+      </div>
+    </header>
+
+    <!-- Live Scoreboard Ticker -->
+    <section>
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="text-sm font-semibold uppercase tracking-wider text-slate-400">Live NBA Slate — Click a Game to Analyze</h2>
+        <span id="selected-game-badge" class="text-xs text-sky-400 font-medium"></span>
+      </div>
+      <div id="games-grid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        <div class="card p-4 text-slate-400 text-sm">Loading today's games from Firestore...</div>
+      </div>
+    </section>
+
+    <!-- AI Analysis: Per-Game All-Under SGP Picks (PTS / REB / AST) -->
+    <section class="card p-5 space-y-4 border-sky-500/30">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-slate-800 pb-3">
+        <div>
+          <h2 id="ai-picks-title" class="text-lg font-semibold text-white">AI Analysis — Select a Game Above</h2>
+          <p class="text-xs text-slate-400">1 top Under pick per category (PTS, REB, AST) • Click Replace to swap players</p>
+        </div>
+        <div class="flex items-center gap-2">
+          <span id="ai-picks-status" class="text-xs px-2.5 py-1 rounded-full bg-sky-500/15 text-sky-300 font-semibold">ALL UNDER</span>
+        </div>
+      </div>
+      <div id="ai-picks-grid" class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <div class="md:col-span-3 text-sm text-slate-400 py-4 text-center">
+          Click any game card in the Live NBA Slate above to load its Points, Rebounds, and Assists Under picks.
+        </div>
+      </div>
+    </section>
+
+    <!-- Main Grid: Add Bet Leg (No Game Dropdown!) + Active Parlay Tracker -->
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+
+      <!-- Left: Add Custom 747.live Leg -->
+      <section class="card p-5 space-y-4 h-fit">
+        <div>
+          <h2 class="text-lg font-semibold text-white">Add 747.live Parlay Leg</h2>
+          <p class="text-xs text-slate-400">Game &amp; live stats are matched automatically by player</p>
+        </div>
+        <form id="leg-form" class="space-y-3">
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <label class="block text-xs text-slate-400">Player (select from list or type)</label>
+              <span id="player-matchup-badge" class="text-[10px] text-sky-400 font-medium"></span>
+            </div>
+            <input id="player-input" list="player-options" required placeholder="e.g. Buddy Hield"
+              class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white" />
+            <datalist id="player-options"></datalist>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Stat</label>
+              <select id="stat-select" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white">
+                <option value="PTS">Points (PTS)</option>
+                <option value="REB">Rebounds (REB)</option>
+                <option value="AST">Assists (AST)</option>
+                <option value="3PM">3-Pointers (3PM)</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs text-slate-400 mb-1">Direction</label>
+              <select id="dir-select" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white">
+                <option value="over">Over</option>
+                <option value="under" selected>Under</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <div class="flex items-center justify-between mb-1">
+              <label class="block text-xs text-slate-400">Line (auto-fills from sportsbook)</label>
+              <span id="book-badge" class="text-[10px] text-emerald-400 font-medium"></span>
+            </div>
+            <input id="line-input" type="number" step="0.5" required placeholder="14.5"
+              class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white" />
+          </div>
+          <button type="submit"
+            class="w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold py-2 rounded-lg text-sm transition">
+            + Add Leg to Tracker
+          </button>
+        </form>
+      </section>
+
+      <!-- Right: Live Parlay Slip -->
+      <section class="lg:col-span-2 card p-5 space-y-4">
+        <div class="flex items-center justify-between">
+          <div>
+            <h2 class="text-lg font-semibold text-white">Live Parlay Slip</h2>
+            <p class="text-xs text-slate-400">Auto-matches every player across all live games in real time</p>
+          </div>
+          <button id="clear-legs" class="text-xs text-rose-400 hover:text-rose-300 border border-rose-500/30 px-3 py-1 rounded-lg">
+            Clear All
+          </button>
+        </div>
+
+        <div id="parlay-list" class="space-y-3"></div>
+      </section>
+    </div>
+
+    <!-- Selected Game Box Score Preview -->
+    <section class="card p-5">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
+        <h2 class="text-lg font-semibold text-white">Live Box Score</h2>
+        <select id="boxscore-game-select" class="bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-sm text-white">
+          <option value="">Select a game to inspect stats...</option>
+        </select>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-sm text-left">
+          <thead class="text-xs uppercase text-slate-400 border-b border-slate-800">
+            <tr>
+              <th class="py-2 pr-4">Player</th>
+              <th class="py-2 px-3">MIN</th>
+              <th class="py-2 px-3 text-emerald-400">PTS</th>
+              <th class="py-2 px-3">REB</th>
+              <th class="py-2 px-3">AST</th>
+              <th class="py-2 px-3">3PM</th>
+            </tr>
+          </thead>
+          <tbody id="boxscore-body" class="divide-y divide-slate-800/60">
+            <tr><td colspan="6" class="py-4 text-slate-400">Select a game above to view live player stats.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+  </div>
+
+  <!-- Firebase Modular SDK (v13.5.1) -->
+  <script type="module">
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
+    import { getFirestore, doc, onSnapshot } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
+
+    const firebaseConfig = {
+      apiKey: "AIzaSyB0xP127ngyQjwgCtbrs6XNUB4pxfLXv78",
+      authDomain: "courtedge-live.firebaseapp.com",
+      databaseURL: "https://courtedge-live-default-rtdb.asia-southeast1.firebasedatabase.app",
+      projectId: "courtedge-live",
+      storageBucket: "courtedge-live.firebasestorage.app",
+      messagingSenderId: "461565166693",
+      appId: "1:461565166693:web:935d0c31ee7f6370da328c"
+    };
+
+    const app = initializeApp(firebaseConfig);
+    const db = getFirestore(app);
+
+    const TEAM_NAME_TO_ABBR = {
+      "Atlanta Hawks": "ATL", "Boston Celtics": "BOS", "Brooklyn Nets": "BKN",
+      "Charlotte Hornets": "CHA", "Chicago Bulls": "CHI", "Cleveland Cavaliers": "CLE",
+      "Dallas Mavericks": "DAL", "Denver Nuggets": "DEN", "Detroit Pistons": "DET",
+      "Golden State Warriors": "GSW", "Houston Rockets": "HOU", "Indiana Pacers": "IND",
+      "Los Angeles Clippers": "LAC", "Los Angeles Lakers": "LAL", "Memphis Grizzlies": "MEM",
+      "Miami Heat": "MIA", "Milwaukee Bucks": "MIL", "Minnesota Timberwolves": "MIN",
+      "New Orleans Pelicans": "NOP", "New York Knicks": "NYK", "Oklahoma City Thunder": "OKC",
+      "Orlando Magic": "ORL", "Philadelphia 76ers": "PHI", "Phoenix Suns": "PHX",
+      "Portland Trail Blazers": "POR", "Sacramento Kings": "SAC", "San Antonio Spurs": "SAS",
+      "Toronto Raptors": "TOR", "Utah Jazz": "UTA", "Washington Wizards": "WAS"
+    };
+
+    const CAT_LABELS = { PTS: "Points", REB: "Rebounds", AST: "Assists" };
+
+    function toAbbrMatchup(fullMatchup) {
+      if (!fullMatchup) return "";
+      const parts = fullMatchup.split(" @ ");
+      if (parts.length !== 2) return fullMatchup;
+      const away = TEAM_NAME_TO_ABBR[parts[0].trim()] || parts[0].trim();
+      const home = TEAM_NAME_TO_ABBR[parts[1].trim()] || parts[1].trim();
+      return `${away} @ ${home}`;
+    }
+
+    // Search EVERY live game to find a player's stats (case-insensitive)
+    function findPlayerAcrossLiveGames(playerName) {
+      if (!playerName) return null;
+      const target = playerName.trim().toLowerCase();
+      for (const game of liveGames) {
+        if (!game.players) continue;
+        // Exact match first
+        if (game.players[playerName]) {
+          return { game, stats: game.players[playerName], matchedName: playerName };
+        }
+        // Case-insensitive fallback
+        const foundKey = Object.keys(game.players).find(k => k.toLowerCase() === target);
+        if (foundKey) {
+          return { game, stats: game.players[foundKey], matchedName: foundKey };
+        }
+      }
+      return null;
+    }
+
+    let liveGames = [];
+    let dailyProps = {};
+    let aiGames = [];
+    let selectedGameId = null;
+    let replaceIndexMap = {};
+    let parlayLegs = JSON.parse(localStorage.getItem("courtedge_parlay_legs") || "[]");
+
+    const syncStatusEl = document.getElementById("sync-status");
+    const lastUpdatedEl = document.getElementById("last-updated");
+    const selectedGameBadge = document.getElementById("selected-game-badge");
+    const gamesGrid = document.getElementById("games-grid");
+    const boxscoreGameSelect = document.getElementById("boxscore-game-select");
+    const playerInput = document.getElementById("player-input");
+    const playerMatchupBadge = document.getElementById("player-matchup-badge");
+    const playerOptions = document.getElementById("player-options");
+    const statSelect = document.getElementById("stat-select");
+    const lineInput = document.getElementById("line-input");
+    const bookBadge = document.getElementById("book-badge");
+    const boxscoreBody = document.getElementById("boxscore-body");
+    const parlayList = document.getElementById("parlay-list");
+    const aiPicksTitle = document.getElementById("ai-picks-title");
+    const aiPicksGrid = document.getElementById("ai-picks-grid");
+    const aiPicksStatus = document.getElementById("ai-picks-status");
+
+    // 1. Live NBA Scoreboard (nba/live_slate)
+    onSnapshot(doc(db, "nba", "live_slate"), (snap) => {
+      if (!snap.exists()) {
+        syncStatusEl.textContent = "Waiting for sync_live.py...";
+        return;
+      }
+      const data = snap.data();
+      liveGames = data.games || [];
+
+      if (!selectedGameId && liveGames.length) {
+        selectedGameId = liveGames[0].id;
+      }
+
+      syncStatusEl.textContent = `LIVE • ${liveGames.length} Games`;
+      syncStatusEl.className = "px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30";
+
+      if (data.updatedAt && data.updatedAt.toDate) {
+        lastUpdatedEl.textContent = "Updated " + data.updatedAt.toDate().toLocaleTimeString();
+      }
+
+      renderGames();
+      populateBoxScoreSelector();
+      updatePlayerDatalist();
+      renderSelectedGameAnalysis();
+      renderParlay();
+      renderBoxScore();
+    }, (err) => {
+      syncStatusEl.textContent = "Firestore Error: " + err.message;
+      syncStatusEl.className = "px-3 py-1 rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/30";
+    });
+
+    // 2. Daily Sportsbook Player Props (nba/daily_props)
+    onSnapshot(doc(db, "nba", "daily_props"), (snap) => {
+      if (!snap.exists()) return;
+      dailyProps = snap.data().players || {};
+      updatePlayerDatalist();
+      autoFillLine();
+      renderSelectedGameAnalysis();
+      renderParlay();
+    });
+
+    // 3. AI Analysis All-Under Picks (nba/ai_picks)
+    onSnapshot(doc(db, "nba", "ai_picks"), (snap) => {
+      if (!snap.exists()) return;
+      aiGames = snap.data().games || [];
+      renderSelectedGameAnalysis();
+    });
+
+    window.selectGame = (id) => {
+      selectedGameId = id;
+      boxscoreGameSelect.value = id;
+      renderGames();
+      renderSelectedGameAnalysis();
+      renderBoxScore();
+    };
+
+    function getCandidatesForCategory(game, aiEntry, cat) {
+      const candidates = [];
+      const seen = new Set();
+
+      if (aiEntry && aiEntry.picks && aiEntry.picks[cat]) {
+        const p = aiEntry.picks[cat];
+        candidates.push(p);
+        seen.add(p.player);
+      }
+
+      Object.entries(dailyProps).forEach(([playerName, info]) => {
+        if (seen.has(playerName)) return;
+        if (toAbbrMatchup(info.matchup) !== game.matchup) return;
+        if (!info.lines || info.lines[cat] === undefined) return;
+
+        const lineVal = info.lines[cat];
+        const conf = Math.min(92, Math.max(58, Math.round(60 + lineVal * 0.55)));
+        candidates.push({
+          player: playerName,
+          stat: cat,
+          label: CAT_LABELS[cat] || cat,
+          line: lineVal,
+          book: info.book || "Sportsbook",
+          direction: "Under",
+          confidence: conf,
+          reasoning: `Alternative All-Under option: ${playerName} Under ${lineVal} ${CAT_LABELS[cat] || cat} (${info.book || "Book"}) in ${game.matchup}.`
+        });
+        seen.add(playerName);
+      });
+
+      return candidates;
+    }
+
+    window.replacePick = (gameId, cat) => {
+      if (!replaceIndexMap[gameId]) replaceIndexMap[gameId] = {};
+      replaceIndexMap[gameId][cat] = (replaceIndexMap[gameId][cat] || 0) + 1;
+      renderSelectedGameAnalysis();
+    };
+
+    function renderGames() {
+      if (!liveGames.length) {
+        gamesGrid.innerHTML = `<div class="card p-4 text-slate-400 text-sm">No games found for today.</div>`;
+        return;
+      }
+      gamesGrid.innerHTML = liveGames.map(g => {
+        const isSelected = g.id === selectedGameId;
+        const borderClass = isSelected
+          ? "border-sky-400 ring-1 ring-sky-400/50 bg-slate-800/80"
+          : "border-slate-800 hover:border-slate-600";
+        const stateColor = g.state === "in" ? "text-emerald-400" : g.state === "post" ? "text-slate-400" : "text-amber-300";
+        const hasAi = aiGames.some(a => toAbbrMatchup(a.matchup) === g.matchup);
+        return `
+          <div class="card p-4 flex items-center justify-between cursor-pointer transition ${borderClass}"
+               onclick="window.selectGame('${g.id}')">
+            <div>
+              <div class="font-bold text-white flex items-center gap-2">
+                ${g.matchup}
+                ${hasAi ? `<span class="text-[9px] px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300 font-semibold">AI</span>` : ""}
+              </div>
+              <div class="text-xs ${stateColor} mt-0.5">${g.status}</div>
+            </div>
+            <div class="text-right font-mono text-lg font-bold text-white">
+              ${g.awayScore} - ${g.homeScore}
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    function renderSelectedGameAnalysis() {
+      const game = liveGames.find(g => g.id === selectedGameId);
+      if (!game) {
+        aiPicksTitle.textContent = "AI Analysis — Select a Game Above";
+        selectedGameBadge.textContent = "";
+        return;
+      }
+
+      selectedGameBadge.textContent = `Analyzing: ${game.matchup}`;
+      aiPicksTitle.textContent = `AI Analysis — ${game.matchup} (All-Under Picks)`;
+
+      const aiEntry = aiGames.find(a => toAbbrMatchup(a.matchup) === game.matchup);
+      if (!aiEntry && !Object.values(dailyProps).some(info => toAbbrMatchup(info.matchup) === game.matchup)) {
+        aiPicksStatus.textContent = "NO ODDS YET";
+        aiPicksGrid.innerHTML = `
+          <div class="md:col-span-3 bg-slate-900/60 border border-dashed border-slate-700 rounded-lg p-6 text-center text-sm text-slate-400">
+            No AI Under picks found for <strong class="text-white">${game.matchup}</strong> yet.<br />
+            <span class="text-xs">Run <code>python sync_odds.py</code> (with this game included in <code>max_games</code>) to generate its analysis.</span>
+          </div>`;
+        return;
+      }
+
+      aiPicksStatus.textContent = "ALL UNDER • 3 CATEGORIES";
+      aiPicksGrid.innerHTML = ["PTS", "REB", "AST"].map(cat => {
+        const candidates = getCandidatesForCategory(game, aiEntry, cat);
+        if (!candidates.length) {
+          return `<div class="bg-slate-900/60 border border-slate-800 rounded-lg p-4 text-xs text-slate-500">No ${cat} pick available.</div>`;
+        }
+
+        const rawIdx = (replaceIndexMap[game.id] && replaceIndexMap[game.id][cat]) || 0;
+        const activeIdx = rawIdx % candidates.length;
+        const p = candidates[activeIdx];
+        const canReplace = candidates.length > 1;
+        const safePlayer = p.player.replace(/'/g, "\\'");
+
+        return `
+          <div class="bg-slate-900/80 border border-slate-800 hover:border-sky-500/40 transition rounded-lg p-4 flex flex-col justify-between space-y-3">
+            <div class="space-y-2">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] font-bold uppercase tracking-wider text-sky-400">${p.label} (${cat})</span>
+                <span class="text-[11px] px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 font-semibold">
+                  ${p.confidence}% Conf.
+                </span>
+              </div>
+              <div class="text-base font-bold text-white flex items-center justify-between gap-2">
+                <span>${p.player}</span>
+                <span class="text-[10px] font-normal text-slate-500">${activeIdx + 1}/${candidates.length}</span>
+              </div>
+              <div class="text-sm font-semibold text-sky-400">${p.direction} ${p.line} ${cat}
+                <span class="text-[11px] font-normal text-slate-500 ml-1">(${p.book})</span>
+              </div>
+              <p class="text-xs text-slate-400 leading-relaxed">${p.reasoning}</p>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <button onclick="window.addAiPick('${safePlayer}', '${cat}', ${p.line})"
+                class="text-xs font-semibold py-1.5 rounded-md bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition">
+                + Track Leg
+              </button>
+              <button onclick="window.replacePick('${game.id}', '${cat}')" ${canReplace ? "" : "disabled"}
+                class="text-xs font-semibold py-1.5 rounded-md bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 border border-slate-700 transition">
+                ↻ Replace
+              </button>
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    window.addAiPick = (player, stat, line) => {
+      parlayLegs.push({ player, stat, direction: "under", line: parseFloat(line) });
+      saveLegs();
+      renderParlay();
+    };
+
+    function populateBoxScoreSelector() {
+      const prevBoxVal = boxscoreGameSelect.value || selectedGameId;
+      const options = liveGames.map(g => `<option value="${g.id}">${g.matchup} (${g.status})</option>`).join("");
+      boxscoreGameSelect.innerHTML = `<option value="">Select a game to inspect stats...</option>` + options;
+      if (prevBoxVal) boxscoreGameSelect.value = prevBoxVal;
+    }
+
+    // Pool EVERY player from ALL live games + ALL dailyProps into one global autocomplete list
+    function updatePlayerDatalist() {
+      const nameSet = new Set(Object.keys(dailyProps));
+      liveGames.forEach(g => {
+        if (g.players) Object.keys(g.players).forEach(n => nameSet.add(n));
+      });
+      const allNames = [...nameSet].sort();
+      playerOptions.innerHTML = allNames.map(name => `<option value="${name}"></option>`).join("");
+    }
+
+    function autoFillLine() {
+      const name = playerInput.value.trim();
+      const stat = statSelect.value;
+      const propEntry = dailyProps[name];
+      const liveMatch = findPlayerAcrossLiveGames(name);
+
+      if (propEntry) {
+        playerMatchupBadge.textContent = toAbbrMatchup(propEntry.matchup);
+        if (propEntry.lines && propEntry.lines[stat] !== undefined) {
+          lineInput.value = propEntry.lines[stat];
+          bookBadge.textContent = `Auto-filled (${propEntry.book})`;
+        } else {
+          bookBadge.textContent = "";
+        }
+      } else if (liveMatch) {
+        playerMatchupBadge.textContent = liveMatch.game.matchup;
+        bookBadge.textContent = "";
+      } else {
+        playerMatchupBadge.textContent = "";
+        bookBadge.textContent = "";
+      }
+    }
+
+    playerInput.addEventListener("input", autoFillLine);
+    playerInput.addEventListener("change", autoFillLine);
+    statSelect.addEventListener("change", autoFillLine);
+    boxscoreGameSelect.addEventListener("change", () => {
+      selectedGameId = boxscoreGameSelect.value;
+      renderGames();
+      renderSelectedGameAnalysis();
+      renderBoxScore();
+    });
+
+    function renderBoxScore() {
+      const g = liveGames.find(x => x.id === boxscoreGameSelect.value);
+      if (!g || !g.players || Object.keys(g.players).length === 0) {
+        boxscoreBody.innerHTML = `<tr><td colspan="6" class="py-4 text-slate-400">No box score stats yet (game may not have started).</td></tr>`;
+        return;
+      }
+      const rows = Object.entries(g.players)
+        .sort((a, b) => (b[1].PTS || 0) - (a[1].PTS || 0))
+        .map(([name, s]) => `
+          <tr class="hover:bg-slate-800/40">
+            <td class="py-2 pr-4 font-medium text-white">${name}</td>
+            <td class="py-2 px-3 text-slate-400">${s.MIN || "0"}</td>
+            <td class="py-2 px-3 font-bold text-emerald-400">${s.PTS ?? 0}</td>
+            <td class="py-2 px-3 text-slate-200">${s.REB ?? 0}</td>
+            <td class="py-2 px-3 text-slate-200">${s.AST ?? 0}</td>
+            <td class="py-2 px-3 text-slate-200">${s["3PM"] ?? 0}</td>
+          </tr>`).join("");
+      boxscoreBody.innerHTML = rows;
+    }
+
+    function saveLegs() {
+      localStorage.setItem("courtedge_parlay_legs", JSON.stringify(parlayLegs));
+    }
+
+    function renderParlay() {
+      if (!parlayLegs.length) {
+        parlayList.innerHTML = `
+          <div class="border border-dashed border-slate-700 rounded-lg p-8 text-center text-slate-400 text-sm">
+            No legs added yet. Click <strong>+ Track Leg</strong> on any AI pick above, or just type a player on the left.
+          </div>`;
+        return;
+      }
+
+      parlayList.innerHTML = parlayLegs.map((leg, idx) => {
+        // Automatically find the player across ALL live games!
+        const found = findPlayerAcrossLiveGames(leg.player);
+        const game = found ? found.game : null;
+        const propEntry = dailyProps[leg.player];
+        const matchupLabel = game
+          ? game.matchup
+          : propEntry
+            ? toAbbrMatchup(propEntry.matchup)
+            : "";
+
+        const current = found && found.stats ? (found.stats[leg.stat] ?? 0) : 0;
+        const pct = Math.min(100, Math.round((current / Math.max(leg.line, 0.5)) * 100));
+
+        const isFinal = game && game.state === "post";
+        const isPre = !game || game.state === "pre";
+        let badge = `<span class="text-xs px-2 py-0.5 rounded bg-amber-500/20 text-amber-300">LIVE</span>`;
+        let barColor = "bg-amber-400";
+
+        if (isPre && current === 0) {
+          badge = `<span class="text-xs px-2 py-0.5 rounded bg-slate-700/60 text-slate-300">PRE</span>`;
+          barColor = "bg-slate-500";
+        } else if (leg.direction === "over") {
+          if (current > leg.line) {
+            badge = `<span class="text-xs px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-semibold">HIT ✓</span>`;
+            barColor = "bg-emerald-400";
+          } else if (isFinal) {
+            badge = `<span class="text-xs px-2 py-0.5 rounded bg-rose-500/20 text-rose-400 font-semibold">MISSED</span>`;
+            barColor = "bg-rose-500";
+          }
+        } else {
+          if (current > leg.line) {
+            badge = `<span class="text-xs px-2 py-0.5 rounded bg-rose-500/20 text-rose-400 font-semibold">MISSED</span>`;
+            barColor = "bg-rose-500";
+          } else if (isFinal) {
+            badge = `<span class="text-xs px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-semibold">HIT ✓</span>`;
+            barColor = "bg-emerald-400";
+          } else {
+            barColor = "bg-sky-400";
+          }
+        }
+
+        return `
+          <div class="bg-slate-900/70 border border-slate-800 rounded-lg p-4 space-y-2">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <div class="font-semibold text-white">${leg.player}
+                  <span class="text-xs font-normal text-slate-400 ml-1">${matchupLabel}</span>
+                </div>
+                <div class="text-xs text-slate-300 capitalize">${leg.direction} ${leg.line} ${leg.stat}</div>
+              </div>
+              <div class="flex items-center gap-2">
+                ${badge}
+                <button onclick="window.removeLeg(${idx})" class="text-xs text-slate-500 hover:text-rose-400 px-1">✕</button>
+              </div>
+            </div>
+            <div class="flex items-center gap-3">
+              <div class="flex-1 h-2.5 bg-slate-800 rounded-full overflow-hidden">
+                <div class="progress-bar h-full ${barColor}" style="width: ${pct}%"></div>
+              </div>
+              <div class="text-xs font-mono text-white whitespace-nowrap">${current} / ${leg.line}</div>
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    document.getElementById("leg-form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      const leg = {
+        player: playerInput.value.trim(),
+        stat: statSelect.value,
+        direction: document.getElementById("dir-select").value,
+        line: parseFloat(lineInput.value)
+      };
+      if (!leg.player || isNaN(leg.line)) return;
+      parlayLegs.push(leg);
+      saveLegs();
+      renderParlay();
+      playerMatchupBadge.textContent = "";
+      bookBadge.textContent = "";
+      e.target.reset();
+    });
+
+    window.removeLeg = (idx) => {
+      parlayLegs.splice(idx, 1);
+      saveLegs();
+      renderParlay();
+    };
+
+    document.getElementById("clear-legs").addEventListener("click", () => {
+      parlayLegs = [];
+      saveLegs();
+      renderParlay();
+    });
+  </script>
+</body>
+</html>

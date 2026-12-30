@@ -1,0 +1,22 @@
+name: CourtEdge NBA Sync
+
+on:
+  schedule:
+    # Runs every 5 minutes (live scores + box scores)
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  sync_live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r backend/requirements.txt
+      - name: Run live score sync
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: python backend/sync_live_once.py
