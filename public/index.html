@@ -23,11 +23,20 @@
         </h1>
         <p class="text-sm text-slate-400">Click any game below to view its All-Under AI picks &amp; live box score</p>
       </div>
-      <div class="flex items-center gap-3 text-xs">
+      <div class="flex flex-wrap items-center gap-2 text-xs">
         <span id="sync-status" class="px-3 py-1 rounded-full bg-slate-800 text-amber-300 border border-slate-700">
           Connecting to Firestore...
         </span>
         <span id="last-updated" class="text-slate-400"></span>
+        <span id="user-badge" class="hidden px-2.5 py-1 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30 font-medium"></span>
+        <button id="auth-btn"
+          class="px-3 py-1 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 font-semibold transition">
+          Sign In / Sync
+        </button>
+        <button id="logout-btn"
+          class="hidden px-3 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 font-medium transition">
+          Sign Out
+        </button>
       </div>
     </header>
 
@@ -60,7 +69,7 @@
       </div>
     </section>
 
-    <!-- Main Grid: Add Bet Leg (No Game Dropdown!) + Active Parlay Tracker -->
+    <!-- Main Grid: Add Bet Leg + Active Parlay Tracker -->
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
 
       <!-- Left: Add Custom 747.live Leg -->
@@ -116,7 +125,10 @@
       <section class="lg:col-span-2 card p-5 space-y-4">
         <div class="flex items-center justify-between">
           <div>
-            <h2 class="text-lg font-semibold text-white">Live Parlay Slip</h2>
+            <h2 class="text-lg font-semibold text-white flex items-center gap-2">
+              Live Parlay Slip
+              <span id="slip-sync-pill" class="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 font-medium">Local Only</span>
+            </h2>
             <p class="text-xs text-slate-400">Auto-matches every player across all live games in real time</p>
           </div>
           <button id="clear-legs" class="text-xs text-rose-400 hover:text-rose-300 border border-rose-500/30 px-3 py-1 rounded-lg">
@@ -157,10 +169,51 @@
 
   </div>
 
+  <!-- Login / Sign Up Modal -->
+  <div id="auth-modal" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="card w-full max-w-sm p-6 space-y-4 border-sky-500/40 relative">
+      <button id="close-auth-modal" class="absolute top-3 right-3 text-slate-400 hover:text-white text-sm px-2 py-1">✕</button>
+      <div>
+        <h3 id="auth-modal-title" class="text-lg font-bold text-white">Sign In to CourtEdge</h3>
+        <p class="text-xs text-slate-400">Sync your tracked parlay legs across all your devices.</p>
+      </div>
+      <form id="auth-form" class="space-y-3">
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Email</label>
+          <input id="auth-email" type="email" required placeholder="you@example.com"
+            class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white" />
+        </div>
+        <div>
+          <label class="block text-xs text-slate-400 mb-1">Password</label>
+          <input id="auth-password" type="password" required minlength="6" placeholder="Minimum 6 characters"
+            class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white" />
+        </div>
+        <p id="auth-error" class="hidden text-xs text-rose-400"></p>
+        <button id="auth-submit-btn" type="submit"
+          class="w-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold py-2 rounded-lg text-sm transition">
+          Sign In
+        </button>
+      </form>
+      <div class="text-center text-xs text-slate-400">
+        <span id="auth-toggle-text">Don't have an account?</span>
+        <button id="auth-toggle-mode" type="button" class="text-sky-400 hover:text-sky-300 font-semibold ml-1">
+          Create one
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Firebase Modular SDK (v13.5.1) -->
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
-    import { getFirestore, doc, onSnapshot } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
+    import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-firestore.js";
+    import {
+      getAuth,
+      onAuthStateChanged,
+      signInWithEmailAndPassword,
+      createUserWithEmailAndPassword,
+      signOut
+    } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-auth.js";
 
     const firebaseConfig = {
       apiKey: "AIzaSyB0xP127ngyQjwgCtbrs6XNUB4pxfLXv78",
@@ -174,6 +227,7 @@
 
     const app = initializeApp(firebaseConfig);
     const db = getFirestore(app);
+    const auth = getAuth(app);
 
     const TEAM_NAME_TO_ABBR = {
       "Atlanta Hawks": "ATL", "Boston Celtics": "BOS", "Brooklyn Nets": "BKN",
@@ -204,7 +258,6 @@
       return normMatchup(fullMatchup);
     }
 
-    // Search EVERY live game to find a player's stats (case-insensitive)
     function findPlayerAcrossLiveGames(playerName) {
       if (!playerName) return null;
       const target = playerName.trim().toLowerCase();
@@ -228,6 +281,10 @@
     let replaceIndexMap = {};
     let parlayLegs = JSON.parse(localStorage.getItem("courtedge_parlay_legs") || "[]");
 
+    let currentUser = null;
+    let unsubUserParlay = null;
+    let isSignUpMode = false;
+
     const syncStatusEl = document.getElementById("sync-status");
     const lastUpdatedEl = document.getElementById("last-updated");
     const selectedGameBadge = document.getElementById("selected-game-badge");
@@ -245,7 +302,109 @@
     const aiPicksGrid = document.getElementById("ai-picks-grid");
     const aiPicksStatus = document.getElementById("ai-picks-status");
 
-    // 1. Live NBA Scoreboard (nba/live_slate from Firestore — zero CORS issues)
+    // Auth UI Elements
+    const authBtn = document.getElementById("auth-btn");
+    const logoutBtn = document.getElementById("logout-btn");
+    const userBadge = document.getElementById("user-badge");
+    const slipSyncPill = document.getElementById("slip-sync-pill");
+    const authModal = document.getElementById("auth-modal");
+    const closeAuthModal = document.getElementById("close-auth-modal");
+    const authForm = document.getElementById("auth-form");
+    const authEmail = document.getElementById("auth-email");
+    const authPassword = document.getElementById("auth-password");
+    const authError = document.getElementById("auth-error");
+    const authModalTitle = document.getElementById("auth-modal-title");
+    const authSubmitBtn = document.getElementById("auth-submit-btn");
+    const authToggleText = document.getElementById("auth-toggle-text");
+    const authToggleMode = document.getElementById("auth-toggle-mode");
+
+    authBtn.addEventListener("click", () => {
+      authError.classList.add("hidden");
+      authModal.classList.remove("hidden");
+    });
+    closeAuthModal.addEventListener("click", () => authModal.classList.add("hidden"));
+    authModal.addEventListener("click", (e) => {
+      if (e.target === authModal) authModal.classList.add("hidden");
+    });
+
+    authToggleMode.addEventListener("click", () => {
+      isSignUpMode = !isSignUpMode;
+      authError.classList.add("hidden");
+      if (isSignUpMode) {
+        authModalTitle.textContent = "Create CourtEdge Account";
+        authSubmitBtn.textContent = "Create Account";
+        authToggleText.textContent = "Already have an account?";
+        authToggleMode.textContent = "Sign in";
+      } else {
+        authModalTitle.textContent = "Sign In to CourtEdge";
+        authSubmitBtn.textContent = "Sign In";
+        authToggleText.textContent = "Don't have an account?";
+        authToggleMode.textContent = "Create one";
+      }
+    });
+
+    authForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      authError.classList.add("hidden");
+      const email = authEmail.value.trim();
+      const pass = authPassword.value;
+      try {
+        if (isSignUpMode) {
+          await createUserWithEmailAndPassword(auth, email, pass);
+        } else {
+          await signInWithEmailAndPassword(auth, email, pass);
+        }
+        authModal.classList.add("hidden");
+        authForm.reset();
+      } catch (err) {
+        authError.textContent = err.message.replace("Firebase: ", "");
+        authError.classList.remove("hidden");
+      }
+    });
+
+    logoutBtn.addEventListener("click", async () => {
+      await signOut(auth);
+    });
+
+    // Listen to login state and bind real-time Firestore parlay sync
+    onAuthStateChanged(auth, (user) => {
+      currentUser = user;
+      if (unsubUserParlay) {
+        unsubUserParlay();
+        unsubUserParlay = null;
+      }
+
+      if (user) {
+        authBtn.classList.add("hidden");
+        logoutBtn.classList.remove("hidden");
+        userBadge.textContent = user.email;
+        userBadge.classList.remove("hidden");
+        slipSyncPill.textContent = "Cloud Synced";
+        slipSyncPill.className = "text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 font-medium";
+
+        const userParlayRef = doc(db, "users", user.uid, "data", "parlay");
+        unsubUserParlay = onSnapshot(userParlayRef, (snap) => {
+          if (snap.exists()) {
+            parlayLegs = snap.data().legs || [];
+            localStorage.setItem("courtedge_parlay_legs", JSON.stringify(parlayLegs));
+          } else if (parlayLegs.length) {
+            // First login on this account: push existing local legs up to cloud
+            setDoc(userParlayRef, { legs: parlayLegs });
+          }
+          renderParlay();
+        });
+      } else {
+        authBtn.classList.remove("hidden");
+        logoutBtn.classList.add("hidden");
+        userBadge.classList.add("hidden");
+        slipSyncPill.textContent = "Local Only";
+        slipSyncPill.className = "text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 font-medium";
+        parlayLegs = JSON.parse(localStorage.getItem("courtedge_parlay_legs") || "[]");
+        renderParlay();
+      }
+    });
+
+    // 1. Live NBA Scoreboard (nba/live_slate)
     onSnapshot(doc(db, "nba", "live_slate"), (snap) => {
       if (!snap.exists()) {
         syncStatusEl.textContent = "Waiting for sync_live_once.py...";
@@ -276,7 +435,7 @@
       syncStatusEl.className = "px-3 py-1 rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/30";
     });
 
-    // 2. Daily Sportsbook Player Props (nba/daily_props from Firestore)
+    // 2. Daily Sportsbook Player Props (nba/daily_props)
     onSnapshot(doc(db, "nba", "daily_props"), (snap) => {
       if (!snap.exists()) return;
       dailyProps = snap.data().players || {};
@@ -286,7 +445,7 @@
       renderParlay();
     });
 
-    // 3. AI Analysis All-Under Picks (nba/ai_picks from Firestore)
+    // 3. AI Analysis All-Under Picks (nba/ai_picks)
     onSnapshot(doc(db, "nba", "ai_picks"), (snap) => {
       if (!snap.exists()) return;
       aiGames = snap.data().games || [];
@@ -303,7 +462,6 @@
     };
 
     function getCandidatesForCategory(game, aiEntry, cat) {
-      // Use the full pre-analyzed list from sync_odds.py so EVERY Replace leg has trends & DvP
       if (aiEntry && aiEntry.candidates && Array.isArray(aiEntry.candidates[cat]) && aiEntry.candidates[cat].length) {
         return aiEntry.candidates[cat];
       }
@@ -414,7 +572,6 @@
         const opp = p.opponent || (p.team === homeAbbr ? awayAbbr : homeAbbr);
         const pct = (hit, total) => (total > 0 ? Math.round((hit / total) * 100) + "%" : "—");
 
-        // Build clean scannable trend + Defense vs Position rows
         const rowsHtml = [];
         if (p.trends?.last5) {
           const { hit, total } = p.trends.last5;
@@ -455,7 +612,6 @@
             </div>`);
         }
 
-        // Fallback when sync_odds.py hasn't added structured trends/dvp yet
         const bodyContent = rowsHtml.length
           ? `<div class="space-y-0.5 pt-2">${rowsHtml.join("")}</div>`
           : `<div class="pt-2 space-y-1.5">
@@ -469,7 +625,6 @@
         return `
           <div class="bg-[#181c24] border border-slate-800 hover:border-sky-500/40 transition rounded-xl p-4 flex flex-col justify-between space-y-3">
             <div>
-              <!-- Header row matching clean card layout -->
               <div class="flex items-start justify-between gap-2 pb-2.5 border-b border-slate-800/80">
                 <div class="flex items-center gap-3 min-w-0">
                   <div class="w-9 h-9 rounded-full bg-slate-800 border border-slate-700 flex items-center justify-center text-[11px] font-bold text-sky-300 shrink-0">
@@ -489,12 +644,8 @@
                   <div class="text-[10px] text-slate-500">${activeIdx + 1}/${candidates.length}</div>
                 </div>
               </div>
-
-              <!-- Trend & DvP Rows -->
               ${bodyContent}
             </div>
-
-            <!-- Actions -->
             <div class="grid grid-cols-2 gap-2 pt-1">
               <button onclick="window.addAiPick('${safePlayer}', '${cat}', ${p.line})"
                 class="text-xs font-semibold py-1.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/30 transition">
@@ -522,7 +673,6 @@
       if (prevBoxVal) boxscoreGameSelect.value = prevBoxVal;
     }
 
-    // Pool EVERY player from ALL live games + ALL dailyProps into one global autocomplete list
     function updatePlayerDatalist() {
       const nameSet = new Set(Object.keys(dailyProps));
       liveGames.forEach(g => {
@@ -587,6 +737,10 @@
 
     function saveLegs() {
       localStorage.setItem("courtedge_parlay_legs", JSON.stringify(parlayLegs));
+      if (currentUser) {
+        setDoc(doc(db, "users", currentUser.uid, "data", "parlay"), { legs: parlayLegs })
+          .catch(err => console.error("Cloud save error:", err));
+      }
     }
 
     function renderParlay() {
