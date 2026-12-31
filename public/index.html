@@ -407,36 +407,128 @@
       }
     });
 
-    // 1. Live NBA Scoreboard (nba/live_slate)
+    // 1. Live NBA Scoreboard (nba/live_slate fallback from Firestore)
     onSnapshot(doc(db, "nba", "live_slate"), (snap) => {
       if (!snap.exists()) {
-        syncStatusEl.textContent = "Waiting for sync_live_once.py...";
+        syncStatusEl.textContent = "Waiting for live ESPN feed...";
         return;
       }
       const data = snap.data();
-      liveGames = data.games || [];
+      // Only hydrate from Firestore if live ESPN polling hasn't loaded yet
+      if (!liveGames.length) {
+        liveGames = data.games || [];
+        if (!selectedGameId && liveGames.length) {
+          selectedGameId = liveGames[0].id;
+        }
+        syncStatusEl.textContent = `LIVE • ${liveGames.length} Games`;
+        syncStatusEl.className = "px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30";
 
-      if (!selectedGameId && liveGames.length) {
-        selectedGameId = liveGames[0].id;
+        if (data.updatedAt && data.updatedAt.toDate) {
+          lastUpdatedEl.textContent = "Updated " + data.updatedAt.toDate().toLocaleTimeString();
+        }
+        renderGames();
+        populateBoxScoreSelector();
+        updatePlayerDatalist();
+        renderSelectedGameAnalysis();
+        renderParlay();
+        renderBoxScore();
       }
-
-      syncStatusEl.textContent = `LIVE • ${liveGames.length} Games`;
-      syncStatusEl.className = "px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30";
-
-      if (data.updatedAt && data.updatedAt.toDate) {
-        lastUpdatedEl.textContent = "Updated " + data.updatedAt.toDate().toLocaleTimeString();
-      }
-
-      renderGames();
-      populateBoxScoreSelector();
-      updatePlayerDatalist();
-      renderSelectedGameAnalysis();
-      renderParlay();
-      renderBoxScore();
     }, (err) => {
       syncStatusEl.textContent = "Firestore Error: " + err.message;
       syncStatusEl.className = "px-3 py-1 rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/30";
     });
+
+    // Live 15-second ESPN polling directly in the browser (works even if GitHub Actions is delayed)
+    async function fetchLiveFromESPN() {
+      try {
+        const res = await fetch("https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard");
+        if (!res.ok) return;
+        const data = await res.json();
+        const events = data.events || [];
+        if (!events.length) return;
+
+        const updatedGames = await Promise.all(events.map(async (ev) => {
+          const comp = ev.competitions?.[0] || {};
+          const competitors = comp.competitors || [];
+          const home = competitors.find(c => c.homeAway === "home") || {};
+          const away = competitors.find(c => c.homeAway === "away") || {};
+          const status = ev.status?.type || {};
+          const state = status.state || "pre"; // "pre", "in", "post"
+
+          const awayAbbr = away.team?.abbreviation || "";
+          const homeAbbr = home.team?.abbreviation || "";
+          const matchup = `${awayAbbr} @ ${homeAbbr}`;
+
+          const existing = liveGames.find(g => g.id === ev.id);
+          let players = existing?.players || {};
+
+          if (state === "in" || state === "post") {
+            try {
+              const sumRes = await fetch(`https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event=${ev.id}`);
+              if (sumRes.ok) {
+                const sumData = await sumRes.json();
+                const parsed = {};
+                (sumData.boxscore?.players || []).forEach(teamBlock => {
+                  const statBlock = teamBlock.statistics?.[0];
+                  if (!statBlock) return;
+                  const labels = statBlock.names || [];
+                  const idxMin = labels.indexOf("MIN");
+                  const idxPts = labels.indexOf("PTS");
+                  const idxReb = labels.indexOf("REB");
+                  const idxAst = labels.indexOf("AST");
+                  const idx3pt = labels.indexOf("3PT");
+
+                  (statBlock.athletes || []).forEach(a => {
+                    const name = a.athlete?.displayName;
+                    const s = a.stats || [];
+                    if (!name || !s.length) return;
+                    const threesMade = idx3pt >= 0 && s[idx3pt] ? parseInt(String(s[idx3pt]).split("-")[0], 10) || 0 : 0;
+                    parsed[name] = {
+                      MIN: idxMin >= 0 ? s[idxMin] : "0",
+                      PTS: idxPts >= 0 ? parseInt(s[idxPts], 10) || 0 : 0,
+                      REB: idxReb >= 0 ? parseInt(s[idxReb], 10) || 0 : 0,
+                      AST: idxAst >= 0 ? parseInt(s[idxAst], 10) || 0 : 0,
+                      "3PM": threesMade
+                    };
+                  });
+                });
+                if (Object.keys(parsed).length) players = parsed;
+              }
+            } catch (_) {}
+          }
+
+          return {
+            id: ev.id,
+            matchup,
+            state,
+            status: status.shortDetail || status.description || "",
+            awayScore: parseInt(away.score || "0", 10),
+            homeScore: parseInt(home.score || "0", 10),
+            players
+          };
+        }));
+
+        liveGames = updatedGames;
+        if (!selectedGameId && liveGames.length) selectedGameId = liveGames[0].id;
+
+        syncStatusEl.textContent = `LIVE • ${liveGames.length} Games`;
+        syncStatusEl.className = "px-3 py-1 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30";
+        lastUpdatedEl.textContent = "Updated " + new Date().toLocaleTimeString();
+
+        renderGames();
+        populateBoxScoreSelector();
+        updatePlayerDatalist();
+        renderSelectedGameAnalysis();
+        renderParlay();
+        renderBoxScore();
+      } catch (err) {
+        console.warn("Live ESPN poll error:", err);
+      }
+    }
+
+    // Run immediately on load, then every 15 seconds
+    fetchLiveFromESPN();
+    setInterval(fetchLiveFromESPN, 15000);
 
     // 2. Daily Sportsbook Player Props (nba/daily_props)
     onSnapshot(doc(db, "nba", "daily_props"), (snap) => {
