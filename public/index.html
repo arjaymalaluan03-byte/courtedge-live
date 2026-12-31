@@ -249,8 +249,8 @@
     const ESPN_ABBR_FIX = { GS: "GSW", NO: "NOP", NY: "NYK", SA: "SAS", UTAH: "UTA", WSH: "WAS" };
     const CAT_LABELS = { PTS: "Points", REB: "Rebounds", AST: "Assists" };
 
-    // CORS proxy helper so browser polling works on Brave & mobile with zero CORS errors
-    const proxy = (url) => `https://corsproxy.io/?${encodeURIComponent(url)}`;
+    // Use allorigins.win instead of corsproxy.io to avoid 403 Forbidden
+    const proxy = (url) => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`;
 
     function normMatchup(m) {
       if (!m) return "";
@@ -410,10 +410,9 @@
       }
     });
 
-    // 1. Firestore initial fallback (nba/live_slate)
+    // 1. Live Firestore listener (nba/live_slate) — always accepts updates from Python sync or GitHub Actions
     onSnapshot(doc(db, "nba", "live_slate"), (snap) => {
       if (!snap.exists()) return;
-      if (liveGames.length) return; // Don't overwrite fresher live ESPN data
       const data = snap.data();
       liveGames = data.games || [];
 
@@ -439,7 +438,7 @@
       syncStatusEl.className = "px-3 py-1 rounded-full bg-rose-500/10 text-rose-400 border border-rose-500/30";
     });
 
-    // Live 15-second ESPN polling via CORS proxy (works on Brave & phone)
+    // Live 15-second ESPN polling via allorigins.win
     async function fetchLiveFromESPN() {
       try {
         const res = await fetch(
@@ -533,12 +532,10 @@
       }
     }
 
-    // Refresh immediately whenever returning to this tab/app
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) fetchLiveFromESPN();
     });
 
-    // Run immediately on load, then every 15 seconds
     fetchLiveFromESPN();
     setInterval(fetchLiveFromESPN, 15000);
 
