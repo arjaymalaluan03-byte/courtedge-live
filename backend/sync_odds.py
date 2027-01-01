@@ -399,4 +399,4 @@ def sync_player_props(max_games=6):
 
 
 if __name__ == "__main__":
-    sync_player_props(max_games=6)
+    sync_player_props(max_games=12)
